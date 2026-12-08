@@ -102,15 +102,28 @@ struct VideoPlayerView: View {
         Double(max(0.2, min(0.8, ratio)))
     }
 
+    #if os(iOS)
+    private var showsDiscussionPane: Bool {
+        settingsHandler.getShowBgmtvWebWhilePlaying() &&
+            detailVC != nil && UIDevice.current.userInterfaceIdiom != .phone &&
+            ep?.bgm_eps_id != nil
+    }
+    #endif
+
+    private var ignoredPlayerSafeAreaEdges: Edge.Set {
+        #if targetEnvironment(macCatalyst)
+        return showsDiscussionPane ? [] : .all
+        #else
+        return .all
+        #endif
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let avPlayer = playerVM.avPlayer {
                 #if os(iOS)
-                    if settingsHandler
-                        .getShowBgmtvWebWhilePlaying() &&
-                        (detailVC != nil) &&
-                        UIDevice.current.userInterfaceIdiom != .phone {
+                    if showsDiscussionPane {
                         // player with navbar & webview
                         GeometryReader { geometry in
                             let totalWidth = geometry.size.width
@@ -155,7 +168,9 @@ struct VideoPlayerView: View {
                                             let urlString = "https://bgm.tv/ep/\(String(bgm_eps_id))"
 
                                             WebView(url: URL(string: urlString)!, mode: .inlineWK)
+                                                #if !targetEnvironment(macCatalyst)
                                                 .ignoresSafeArea()
+                                                #endif
                                                 .frame(width: totalWidth - leftWidth - 10)
                                         }
                                     }
@@ -252,7 +267,7 @@ struct VideoPlayerView: View {
             }
         }
         .background(Color.black.ignoresSafeArea())
-        .edgesIgnoringSafeArea(.all)
+        .ignoresSafeArea(edges: ignoredPlayerSafeAreaEdges)
 		#if !os(tvOS)
 		.sheet(isPresented: $presentFeedback) {
 			if let ep {
