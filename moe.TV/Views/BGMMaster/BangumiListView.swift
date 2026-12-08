@@ -21,7 +21,7 @@ struct BangumiListView: View {
             ProgressView()
         }
 		List(selection: $selectedItem) {
-			ForEach(listVC.bangumiFiltered, id: \.self) { item in
+			ForEach(listVC.displayedBangumi(for: selectedFunc), id: \.self) { item in
                 NavigationLink(value: item) {
                     BangumiCellView(bangumiItem: item)
                 }
@@ -29,7 +29,14 @@ struct BangumiListView: View {
 					listVC.loadNextPageIfNeeded(currentItem: item)
 				}
 			}
-			if listVC.isLoadingNextPage {
+			if selectedFunc == .search, let offset = listVC.nextSearchPageOffset {
+				ProgressView()
+					.frame(maxWidth: .infinity)
+					.id(offset)
+					.onAppear {
+						listVC.loadNextSearchPage(offset: offset)
+					}
+			} else if listVC.isLoadingNextPage {
 				HStack {
 					Spacer()
 					ProgressView()
@@ -39,12 +46,13 @@ struct BangumiListView: View {
 		}
             .refreshable {
                 print("refreshable.getBGMList")
-                getBGMList()
+                getBGMList(searchKeyword: listVC.submittedSearchKeyword)
             }
             .onChange(of: selectedFunc, initial: true) {  newValue in
 				if oldValue != newValue {
 					print("onChange.selectedFunc.getBGMList \(String(describing: newValue))")
 					oldValue = newValue
+					listVC.searchText = ""
 					getBGMList()
 				}
             }
@@ -53,7 +61,7 @@ struct BangumiListView: View {
 					print("onChange: finished loading")
 					if let _ = detailVC.selectedID {
 						print("onChange.detailVC.isLoading.getBGMList")
-						getBGMList()
+						getBGMList(searchKeyword: listVC.submittedSearchKeyword)
 					}
 				}
 			}
@@ -77,8 +85,8 @@ struct BangumiListView: View {
            
     }
     
-    func getBGMList(){
-        listVC.getBGMList(funcType: selectedFunc, searchKeyword: "")
+    func getBGMList(searchKeyword: String = ""){
+        listVC.getBGMList(funcType: selectedFunc, searchKeyword: searchKeyword)
         
     }
 }
@@ -164,7 +172,7 @@ struct OptionalSearchableViewModifier: ViewModifier{
 							}
 							listVC.getBGMList(funcType: selectedFunc, searchKeyword: searchString)
 						}else{
-                                listVC.bgmList = []
+                                listVC.getBGMList(funcType: selectedFunc, searchKeyword: "")
                             }
                         }
 

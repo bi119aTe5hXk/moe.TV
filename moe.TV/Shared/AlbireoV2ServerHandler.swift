@@ -388,13 +388,22 @@ func getAlbireoV2BangumiList(keyword: String = "",
 	performAlbireoV2SDKRequest(
 		label: keyword.isEmpty ? "bangumi" : "search",
 		operation: { configuration in
-			let response = try await BangumiAPI(apiConfiguration: configuration).listBangumi(
+			let request = BangumiAPI(apiConfiguration: configuration).listBangumiWithRequestBuilder(
 				offset: offset,
 				limit: limit,
 				orderBy: .airdate,
 				sort: .desc,
 				keyword: keyword.isEmpty ? nil : keyword
 			)
+			if !keyword.isEmpty {
+				let sentKeyword = URLComponents(string: request.URLString)?
+					.queryItems?.first(where: { $0.name == "keyword" })?.value
+				print("Albireo V2 search query: keyword=\(sentKeyword.debugDescription), offset=\(offset)")
+			}
+			let response = try await request.execute().body
+			if !keyword.isEmpty {
+				print("Albireo V2 search result: page=\(response.data.count), serverTotal=\(response.total)")
+			}
 			return response.toBangumiItemModels()
 		},
 		completion: completion

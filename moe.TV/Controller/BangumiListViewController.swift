@@ -13,6 +13,7 @@ class BangumiListViewController: ObservableObject{
     @Published var isLoading = false
 	@Published var isLoadingNextPage = false
     @Published var searchText = ""
+	@Published private(set) var submittedSearchKeyword = ""
     @Published var showLogoutAlert = false
 
     private let settingsHandler = SettingsHandler()
@@ -21,6 +22,7 @@ class BangumiListViewController: ObservableObject{
 	private var albireoV2CurrentSearchKeyword = ""
 	private var albireoV2NextOffset = 0
 	private var albireoV2CanLoadMore = false
+	private var listRequestID = UUID()
 
     private func updateBGMList(list:[BangumiItemModel]){
         print("setting \(list.count) objects")
@@ -32,61 +34,68 @@ class BangumiListViewController: ObservableObject{
     }
     
     
-    func getBGMList(funcType:FuncViewModel?, searchKeyword:String){
+    func getBGMList(funcType:FuncViewModel?, searchKeyword rawKeyword:String){
         if let type = funcType{
-			settingsHandler.registerSettings()
-			DispatchQueue.main.async {
-				self.isLoading = true
-				self.isLoadingNextPage = false
-				self.bgmList = []
+			let searchKeyword = type == .search ? rawKeyword.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+			let requestID = UUID()
+			listRequestID = requestID
+			submittedSearchKeyword = searchKeyword
+			resetAlbireoV2Pagination(funcType: type, searchKeyword: searchKeyword)
+			bgmList = []
+			isLoadingNextPage = false
+			guard type != .search || !searchKeyword.isEmpty else {
+				isLoading = false
+				return
 			}
+			isLoading = true
+			settingsHandler.registerSettings()
             isAlbireoLoginValid { result in
-                if result{
-					if self.settingsHandler.getAlbireoAuthMode() == .albireoV2OAuth {
-						self.resetAlbireoV2Pagination(funcType: type, searchKeyword: searchKeyword)
-						self.getAlbireoV2DebugList(funcType: type, searchKeyword: searchKeyword)
-						return
-					}
-                    switch type {
-                    case .mybangumi:
-                        print("BangumiListViewModel.getMyBGMList")
-                        getAlbireoMyBangumiList { result, data in
-                            self.resultHandler(result: result, data: data, saveTopShelf: true)
-                        }
-                        return
-                    case .onair:
-                        print("BangumiListViewModel.getOnAirBGMList")
-                        getAlbireoOnAirList { result, data in
-                            self.resultHandler(result: result, data: data, saveTopShelf: false)
-                        }
-                        return
-					case .history:
-						print("BangumiListViewModel.getHistoryBGMList")
-						self.resultHandler(result: true, data: readPlaybackHistory(), saveTopShelf: false)
-						return
-                    case .search:
-                        DispatchQueue.main.async {
-                            self.isLoading = false
-                            //self.bgmList = []
-                        }
-                        getAlbireoAllBangumiList(page: 1, name: searchKeyword) { result, data in
-                            self.resultHandler(result: result, data: data, saveTopShelf: false)
-                        }
-                        return
-                    case .allbangumi:
-                        getAlbireoAllBangumiList(page: 1, name: "") { result, data in
-                            self.resultHandler(result: result, data: data, saveTopShelf: false)
-                        }
-                        return
-                    }
-                }else{
-                    print("Albireo login info error. Cookie expired?")
-					DispatchQueue.main.async {
-						self.isLoading = false
-						self.bgmList = []
-						self.showLogoutAlert = true
-					}
-                }
+				DispatchQueue.main.async {
+					guard self.listRequestID == requestID else { return }
+	                if result{
+						if self.settingsHandler.getAlbireoAuthMode() == .albireoV2OAuth {
+							self.getAlbireoV2DebugList(funcType: type, searchKeyword: searchKeyword)
+							return
+						}
+	                    switch type {
+	                    case .mybangumi:
+	                        print("BangumiListViewModel.getMyBGMList")
+	                        getAlbireoMyBangumiList { result, data in
+	                            self.resultHandler(result: result, data: data, saveTopShelf: true)
+	                        }
+	                        return
+	                    case .onair:
+	                        print("BangumiListViewModel.getOnAirBGMList")
+	                        getAlbireoOnAirList { result, data in
+	                            self.resultHandler(result: result, data: data, saveTopShelf: false)
+	                        }
+	                        return
+						case .history:
+							print("BangumiListViewModel.getHistoryBGMList")
+							self.resultHandler(result: true, data: readPlaybackHistory(), saveTopShelf: false)
+							return
+	                    case .search:
+	                        getAlbireoAllBangumiList(page: 1, name: searchKeyword) { result, data in
+								DispatchQueue.main.async {
+									guard self.listRequestID == requestID else { return }
+									self.isLoading = false
+									self.bgmList = result ? (data as? [BangumiItemModel] ?? []) : []
+								}
+	                        }
+	                        return
+	                    case .allbangumi:
+	                        getAlbireoAllBangumiList(page: 1, name: "") { result, data in
+	                            self.resultHandler(result: result, data: data, saveTopShelf: false)
+	                        }
+	                        return
+	                    }
+	                }else{
+	                    print("Albireo login info error. Cookie expired?")
+					self.isLoading = false
+					self.bgmList = []
+					self.showLogoutAlert = true
+	                }
+				}
             }
             
 		}
@@ -98,13 +107,25 @@ class BangumiListViewController: ObservableObject{
 			  isLoading == false,
 			  isLoadingNextPage == false,
 			  let funcType = albireoV2CurrentFunc,
-			  funcType == .allbangumi || funcType == .search,
+			  funcType == .allbangumi,
 			  let currentItem,
 			  bgmList.last?.id == currentItem.id else {
 			return
 		}
 
 		loadAlbireoV2BangumiPage(funcType: funcType, searchKeyword: albireoV2CurrentSearchKeyword, append: true)
+	}
+
+	var nextSearchPageOffset: Int? {
+		guard albireoV2CurrentFunc == .search, albireoV2CanLoadMore, !isLoading,
+			  !submittedSearchKeyword.isEmpty,
+			  searchText.trimmingCharacters(in: .whitespacesAndNewlines) == submittedSearchKeyword else { return nil }
+		return albireoV2NextOffset
+	}
+
+	func loadNextSearchPage(offset: Int) {
+		guard nextSearchPageOffset == offset, !isLoadingNextPage else { return }
+		loadAlbireoV2BangumiPage(funcType: .search, searchKeyword: submittedSearchKeyword, append: true)
 	}
 
 	private func resetAlbireoV2Pagination(funcType: FuncViewModel, searchKeyword: String) {
@@ -115,10 +136,10 @@ class BangumiListViewController: ObservableObject{
 	}
     
 	private func getAlbireoV2DebugList(funcType: FuncViewModel, searchKeyword: String) {
+		let requestID = listRequestID
 		let completion: (Bool, Any) -> Void = { result, data in
 			DispatchQueue.main.async {
-				guard self.albireoV2CurrentFunc == funcType,
-					  self.albireoV2CurrentSearchKeyword == searchKeyword else {
+				guard self.listRequestID == requestID else {
 					print("Ignoring stale Albireo V2 \(funcType) list response")
 					return
 				}
@@ -162,12 +183,11 @@ class BangumiListViewController: ObservableObject{
 	}
 
 	private func loadAlbireoV2BangumiPage(funcType: FuncViewModel, searchKeyword: String, append: Bool) {
-		DispatchQueue.main.async {
-			if append {
-				self.isLoadingNextPage = true
-			} else {
-				self.isLoading = true
-			}
+		let requestID = listRequestID
+		if append {
+			isLoadingNextPage = true
+		} else {
+			isLoading = true
 		}
 
 		getAlbireoV2BangumiList(
@@ -175,25 +195,17 @@ class BangumiListViewController: ObservableObject{
 			offset: append ? albireoV2NextOffset : 0,
 			limit: albireoV2PageSize
 		) { result, data in
-			guard result else {
-				DispatchQueue.main.async {
-					self.isLoading = false
-					self.isLoadingNextPage = false
-				}
-				print("Albireo V2 paged bangumi request failed: \(data)")
-				return
-			}
-
-			guard let list = data as? [BangumiItemModel] else {
-				DispatchQueue.main.async {
-					self.isLoading = false
-					self.isLoadingNextPage = false
-				}
-				print("Albireo V2 paged bangumi response has unexpected type: \(data)")
-				return
-			}
-
 			DispatchQueue.main.async {
+				guard self.listRequestID == requestID else { return }
+				guard result, let list = data as? [BangumiItemModel] else {
+					if funcType == .search {
+						self.albireoV2CanLoadMore = false
+					}
+					self.isLoading = false
+					self.isLoadingNextPage = false
+					print("Albireo V2 paged bangumi request failed: \(data)")
+					return
+				}
 				if append {
 					let existingIDs = Set(self.bgmList.map { $0.id })
 					self.bgmList.append(contentsOf: list.filter { existingIDs.contains($0.id) == false })
@@ -248,26 +260,39 @@ class BangumiListViewController: ObservableObject{
         return false
     }
     
-    var bangumiFiltered: [BangumiItemModel] {
-//		var searchHistory = settingsHandler.getSearchHistory()
-        if self.bgmList.count > 0 && !self.isLoading
-        {
-            let searchResult = self.bgmList.filter {
-                ($0.name ?? "").localizedStandardContains(self.searchText) || (($0.name_cn ?? "").localizedStandardContains(self.searchText))
-            }
-            print("animeArr:\(self.bgmList.count),filtered:\(searchResult.count)")
-//			if searchResult.count > 0{
-//				if !searchHistory.contains(self.searchText) {
-//					searchHistory.append(self.searchText)
-//					settingsHandler.setSearchHistory(history: searchHistory)
-//					print("saved:\(searchHistory)")
-//				}
-//			}
-            return self.searchText.isEmpty ? self.bgmList : searchResult
-        }else{
-            print("self.bgmList.count <= 0")
-            return []
+    func displayedBangumi(for selectedFunc: FuncViewModel?) -> [BangumiItemModel] {
+        guard !isLoading else { return [] }
+		if selectedFunc == .search {
+			let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+			guard !keyword.isEmpty, keyword == submittedSearchKeyword else { return [] }
+			return titleSearchResults(keyword: keyword)
+		}
+        guard !searchText.isEmpty else { return bgmList }
+        return bgmList.filter {
+            ($0.name ?? "").localizedStandardContains(searchText)
+                || ($0.name_cn ?? "").localizedStandardContains(searchText)
         }
     }
+
+	private func titleSearchResults(keyword: String) -> [BangumiItemModel] {
+		let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+		let query = keyword.folding(options: options, locale: .current)
+		guard !query.isEmpty else { return [] }
+
+		var matches = [[BangumiItemModel]](repeating: [], count: 3)
+		for item in bgmList {
+			let titles = [item.name, item.name_cn].compactMap { $0 }.map {
+				$0.trimmingCharacters(in: .whitespacesAndNewlines).folding(options: options, locale: .current)
+			}
+			if titles.contains(query) {
+				matches[0].append(item)
+			} else if titles.contains(where: { $0.hasPrefix(query) }) {
+				matches[1].append(item)
+			} else if titles.contains(where: { $0.contains(query) }) {
+				matches[2].append(item)
+			}
+		}
+		return matches.flatMap { $0 }
+	}
     
 }
