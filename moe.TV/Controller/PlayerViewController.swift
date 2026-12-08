@@ -41,7 +41,7 @@ class PlayerViewController: ObservableObject {
 	private var cancellables = Set<AnyCancellable>()
 	private var itemCancellables = Set<AnyCancellable>()
 	private var isRecoveringFromStall = false
-	private var currentStreamingURL: URL?
+	private var didSwitchToLocalCache = false
 	private var lastPlaybackLogKey: String?
 	private var lastPlaybackLogPosition: Double = -.infinity
 	private var lastPlaybackLogDate = Date.distantPast
@@ -66,17 +66,14 @@ class PlayerViewController: ObservableObject {
 			do {
 				let item = try streamingFactory.makePlayerItem(for: url)
 				streamingCacheManager = streamingFactory.cacheManager
-				currentStreamingURL = url
 				avPlayer = AVPlayer(playerItem: item)
 			} catch {
 				print("Streaming cache player failed, fallback to AVPlayer(url:): \(error)")
 				streamingCacheManager = nil
-				currentStreamingURL = nil
 				avPlayer = AVPlayer(url: url)
 			}
 		} else {
 			streamingCacheManager = nil
-			currentStreamingURL = nil
 			avPlayer = AVPlayer(url: url)
 		}
 
@@ -105,12 +102,13 @@ class PlayerViewController: ObservableObject {
 		cancellables.removeAll()
 		itemCancellables.removeAll()
 		isRecoveringFromStall = false
-		currentStreamingURL = nil
+		didSwitchToLocalCache = false
 	}
 
 	@MainActor
 	func play() {
 		shouldResumeAfterStall = true
+		guard !isRecoveringFromStall else { return }
 		applyPlaybackRate()
 		isPlaying = true
 		prefetchStreamingForwardBuffer()
@@ -152,7 +150,7 @@ class PlayerViewController: ObservableObject {
 
 	@MainActor
 	func seek(to seconds: Double, autoPlay: Bool = false) {
-		guard let player = avPlayer else { return }
+		guard !isRecoveringFromStall, let player = avPlayer else { return }
 
 		let safeDuration = duration > 0 ? duration : CMTimeGetSeconds(player.currentItem?.duration ?? .zero)
 		let targetSeconds = max(0, min(seconds, safeDuration.isFinite ? safeDuration : seconds))
@@ -262,12 +260,8 @@ class PlayerViewController: ObservableObject {
 			print("nothing is here")
 		case .waitingToPlayAtSpecifiedRate:
 			print("waiting")
-			let shouldRecover = isPlaying || (avPlayer?.rate ?? 0) > 0
 			isPlaying = false
 			prefetchStreamingForwardBufferForPausedPlayback()
-			if shouldRecover {
-				scheduleStallRecovery()
-			}
 		case .paused:
 			print("paused")
 			if isRecoveringFromStall {
@@ -476,7 +470,7 @@ class PlayerViewController: ObservableObject {
 		cancellables.removeAll()
 		itemCancellables.removeAll()
 		isRecoveringFromStall = false
-		currentStreamingURL = nil
+		didSwitchToLocalCache = false
 	}
 
 	@MainActor
@@ -530,7 +524,7 @@ class PlayerViewController: ObservableObject {
 	private func applyPlaybackRate() {
 		guard let player = avPlayer else { return }
 		player.defaultRate = Float(playbackRate)
-		player.playImmediately(atRate: Float(playbackRate))
+		player.play()
 	}
 
 	@MainActor
@@ -589,18 +583,6 @@ class PlayerViewController: ObservableObject {
 
 	@MainActor
 	private func updateLoadedTimeRanges() {
-		if let streamingCacheManager {
-			let cacheDuration = playerDuration()
-			let ranges = streamingCacheManager.cachedTimeRanges(
-				currentTime: playerCurrentTime(),
-				duration: cacheDuration
-			)
-			if !ranges.isEmpty {
-				loadedTimeRanges = ranges
-				return
-			}
-		}
-
 		guard let item = avPlayer?.currentItem else {
 			loadedTimeRanges = []
 			return
@@ -696,50 +678,47 @@ class PlayerViewController: ObservableObject {
 
 	@MainActor
 	private func scheduleStallRecovery() {
-		guard stallRecoveryTask == nil, !isRecoveringFromStall else { return }
+		guard stallRecoveryTask == nil, !isRecoveringFromStall, !didSwitchToLocalCache,
+			  hasStartedPlayback, !isSeeking,
+			  streamingCacheManager?.completeLocalFileURL != nil else { return }
 
-		stallRecoveryTask?.cancel()
 		stallRecoveryTask = Task { @MainActor [weak self] in
-			try? await Task.sleep(nanoseconds: 900_000_000)
-			guard let self else { return }
+			try? await Task.sleep(nanoseconds: 2_000_000_000)
+			guard !Task.isCancelled, let self else { return }
 			self.stallRecoveryTask = nil
-			guard self.shouldResumeAfterStall, let player = self.avPlayer else { return }
-			guard player.timeControlStatus != .playing else { return }
+			guard self.shouldResumeAfterStall, !self.isSeeking,
+				  let player = self.avPlayer,
+				  player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
 
-			self.rebuildStreamingPlayerItem(afterStallAt: player.currentTime())
+			self.switchToLocalCache(afterStallAt: player.currentTime())
 		}
 	}
 
 	@MainActor
-	private func rebuildStreamingPlayerItem(afterStallAt stalledTime: CMTime) {
+	private func switchToLocalCache(afterStallAt stalledTime: CMTime) {
+		let stalledSeconds = CMTimeGetSeconds(stalledTime)
 		guard !isRecoveringFromStall,
+			  !didSwitchToLocalCache,
+			  stalledSeconds.isFinite, stalledSeconds > 0,
 			  let player = avPlayer,
-			  let currentStreamingURL,
-			  streamingCacheManager != nil else {
-			applyPlaybackRate()
-			return
-		}
+			  let replacementItem = streamingFactory.makeCompleteLocalPlayerItem() else { return }
 
+		didSwitchToLocalCache = true
 		isRecoveringFromStall = true
-		let stalledSeconds = max(0, CMTimeGetSeconds(stalledTime))
-		let resumeSeconds = stalledSeconds.isFinite ? max(0, stalledSeconds - 2) : 0
+		isSeeking = true
+		let resumeSeconds = max(0, stalledSeconds - 2)
 		let resumeTime = CMTime(
 			seconds: resumeSeconds,
 			preferredTimescale: Int32(NSEC_PER_SEC)
 		)
 		print(
-			"Streaming stall recovery: " +
+			"Streaming stall recovery using local file: " +
 			String(format: "stalled=%.2fs, resume=%.2fs", stalledSeconds, resumeSeconds)
 		)
 		#if os(iOS) || os(tvOS) || os(visionOS)
-		let metadata = player.currentItem?.externalMetadata ?? []
+		replacementItem.externalMetadata = player.currentItem?.externalMetadata ?? []
 		#endif
 
-		do {
-			let replacementItem = try streamingFactory.makeReplacementPlayerItem(for: currentStreamingURL)
-			#if os(iOS) || os(tvOS) || os(visionOS)
-			replacementItem.externalMetadata = metadata
-			#endif
 			replacementItem.preferredForwardBufferDuration = TimeInterval(120)
 			replacementItem.canUseNetworkResourcesForLiveStreamingWhilePaused = true
 
@@ -757,43 +736,32 @@ class PlayerViewController: ObservableObject {
 					guard let self, let player, let replacementItem,
 						  player.currentItem === replacementItem else { return }
 					guard status == .readyToPlay else {
+						self.isSeeking = false
 						self.isRecoveringFromStall = false
 						print("Streaming stall recovery item failed: \(replacementItem.error?.localizedDescription ?? "unknown")")
 						return
 					}
 
-					self.isSeeking = true
 					player.seek(
 						to: resumeTime,
 						toleranceBefore: .zero,
 						toleranceAfter: .zero
-					) { [weak self, weak player] finished in
+					) { [weak self, weak player, weak replacementItem] finished in
 						Task { @MainActor in
-							guard let self, let player else { return }
+							guard let self, let player, let replacementItem,
+								  self.avPlayer === player, player.currentItem === replacementItem else { return }
 							self.isSeeking = false
-							self.currentTime = CMTimeGetSeconds(player.currentTime())
-							guard finished, self.shouldResumeAfterStall else {
-								self.isRecoveringFromStall = false
+							self.isRecoveringFromStall = false
+							guard finished else {
+								print("Streaming stall recovery seek did not finish")
 								return
 							}
-							self.prefetchStreamingForwardBuffer()
-							player.preroll(atRate: Float(self.playbackRate)) { [weak self] _ in
-								Task { @MainActor in
-									guard let self else { return }
-									self.isRecoveringFromStall = false
-									guard self.shouldResumeAfterStall else { return }
-									self.applyPlaybackRate()
-								}
-							}
+							self.currentTime = resumeSeconds
+							if self.shouldResumeAfterStall { self.applyPlaybackRate() }
 						}
 					}
 				}
 				.store(in: &itemCancellables)
-		} catch {
-			isRecoveringFromStall = false
-			print("Streaming stall recovery could not rebuild player item: \(error)")
-			applyPlaybackRate()
-		}
 	}
 
 	@MainActor

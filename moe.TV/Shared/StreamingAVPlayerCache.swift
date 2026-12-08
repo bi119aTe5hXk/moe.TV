@@ -118,6 +118,13 @@ final class StreamingCacheManager: ObservableObject {
 		contentType
 	}
 
+	var completeLocalFileURL: URL? {
+		guard !isStopped, state.contentLength > 0,
+			  state.cachedRanges == [CachedRange(start: 0, end: state.contentLength - 1)],
+			  fileSize(at: cacheFileURL) == state.contentLength else { return nil }
+		return cacheFileURL
+	}
+
 	var cachedTimeRanges: [ClosedRange<Double>] {
 		cachedTimeRanges(duration: nil)
 	}
@@ -852,12 +859,13 @@ final class StreamingResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDele
 
 			do {
 				try await self.fill(loadingRequest)
-				loadingRequest.finishLoading()
-			} catch is CancellationError {
-				loadingRequest.finishLoading(with: NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled))
+				if !Task.isCancelled { loadingRequest.finishLoading() }
 			} catch {
-				print("Streaming resource loader failed: \(requestSummary), error=\(error)")
-				loadingRequest.finishLoading(with: error)
+				if !Task.isCancelled {
+					let failure = error as NSError
+					print("Streaming resource loader failed: \(requestSummary), domain=\(failure.domain), code=\(failure.code)")
+					loadingRequest.finishLoading(with: error)
+				}
 			}
 
 			self.removeTask(for: loadingRequest)
@@ -886,6 +894,7 @@ final class StreamingResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDele
 
 	private func fill(_ loadingRequest: AVAssetResourceLoadingRequest) async throws {
 		try await cacheManager.prepare()
+		try Task.checkCancellation()
 
 		if let contentInformationRequest = loadingRequest.contentInformationRequest {
 			let contentLength = await MainActor.run { cacheManager.state.contentLength }
@@ -923,6 +932,7 @@ final class StreamingResourceLoaderDelegate: NSObject, AVAssetResourceLoaderDele
 			let chunkEnd = min(requestedEnd, offset + responseChunkSize - 1)
 			let range = CachedRange(start: offset, end: chunkEnd)
 			let data = try await cacheManager.data(for: range)
+			try Task.checkCancellation()
 			dataRequest.respond(with: data)
 
 			await MainActor.run {
@@ -997,14 +1007,12 @@ final class StreamingPlayerItemFactory {
 	}
 
 	@MainActor
-	func makeReplacementPlayerItem(for url: URL) throws -> AVPlayerItem {
-		guard let cacheManager else {
-			throw StreamingCacheError.cacheFileInvalid
-		}
+	func makeCompleteLocalPlayerItem() -> AVPlayerItem? {
+		guard let url = cacheManager?.completeLocalFileURL else { return nil }
 
 		resourceLoaderDelegate?.cancelAllLoadingRequests()
 		resourceLoaderDelegate = nil
-		return try makePlayerItem(for: url, cacheManager: cacheManager)
+		return AVPlayerItem(url: url)
 	}
 
 	@MainActor
