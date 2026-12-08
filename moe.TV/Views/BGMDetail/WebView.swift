@@ -115,44 +115,52 @@ private struct InlineBrowserView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Button(action: model.goBack) {
-                    Image(systemName: "chevron.left")
-                        .frame(width: 32, height: 32)
-                }
-                .disabled(!model.canGoBack)
-                .help("Back")
-
-                Button(action: model.goForward) {
-                    Image(systemName: "chevron.right")
-                        .frame(width: 32, height: 32)
-                }
-                .disabled(!model.canGoForward)
-                .help("Forward")
-
-                Button(action: model.isLoading ? model.stopLoading : model.reload) {
-                    Image(systemName: model.isLoading ? "xmark" : "arrow.clockwise")
-                        .frame(width: 32, height: 32)
-                }
-                .help(model.isLoading ? "Stop" : "Reload")
-
-                Spacer(minLength: 8)
-
-                ShareLink(item: model.currentURL ?? url) {
-                    Image(systemName: "square.and.arrow.up")
-                        .frame(width: 32, height: 32)
-                }
-                .help("Share")
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 8)
-            .frame(minHeight: 42)
-            .background(.bar)
-
-            Divider()
-
+            #if targetEnvironment(macCatalyst)
             WKInlineWebView(url: url, model: model)
+            Divider()
+            browserToolbar
+            #else
+            browserToolbar
+            Divider()
+            WKInlineWebView(url: url, model: model)
+            #endif
         }
+    }
+
+    private var browserToolbar: some View {
+        HStack(spacing: 6) {
+            Button(action: model.goBack) {
+                Image(systemName: "chevron.left")
+                    .frame(width: 32, height: 32)
+            }
+            .disabled(!model.canGoBack)
+            .help("Back")
+
+            Button(action: model.goForward) {
+                Image(systemName: "chevron.right")
+                    .frame(width: 32, height: 32)
+            }
+            .disabled(!model.canGoForward)
+            .help("Forward")
+
+            Button(action: model.isLoading ? model.stopLoading : model.reload) {
+                Image(systemName: model.isLoading ? "xmark" : "arrow.clockwise")
+                    .frame(width: 32, height: 32)
+            }
+            .help(model.isLoading ? "Stop" : "Reload")
+
+            Spacer(minLength: 8)
+
+            ShareLink(item: model.currentURL ?? url) {
+                Image(systemName: "square.and.arrow.up")
+                    .frame(width: 32, height: 32)
+            }
+            .help("Share")
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .frame(minHeight: 42)
+        .background(.bar)
     }
 }
 
